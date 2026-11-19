@@ -1,0 +1,6 @@
+{
+  "name": "CheckDan Nav",
+  "description": "Thai real-time navigation map with police checkpoint alerts, detour routes, traffic updates, offline maps, and Gemini Thai voice guidance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

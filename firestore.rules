@@ -1,0 +1,220 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global reusable hardened helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Validation Blueprint 1: UserProfile
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.homeProvince is string && data.homeProvince.size() >= 1 && data.homeProvince.size() <= 60 &&
+             data.darkModeEnabled is bool &&
+             data.voiceGuidanceEnabled is bool &&
+             data.alertRadiusMeters is int && data.alertRadiusMeters >= 200 && data.alertRadiusMeters <= 5000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Validation Blueprint 2: SavedRoute
+    function isValidSavedRoute(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.originName is string && data.originName.size() >= 1 && data.originName.size() <= 120 &&
+             data.destinationName is string && data.destinationName.size() >= 1 && data.destinationName.size() <= 120 &&
+             data.originLat is number && data.originLat >= -90.0 && data.originLat <= 90.0 &&
+             data.originLng is number && data.originLng >= -180.0 && data.originLng <= 180.0 &&
+             data.destLat is number && data.destLat >= -90.0 && data.destLat <= 90.0 &&
+             data.destLng is number && data.destLng >= -180.0 && data.destLng <= 180.0 &&
+             data.avoidCheckpoints is bool &&
+             data.distanceKm is number && data.distanceKm >= 0.0 && data.distanceKm <= 5000.0 &&
+             data.estimatedMinutes is int && data.estimatedMinutes >= 1 && data.estimatedMinutes <= 3000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Validation Blueprint 3: CheckpointAlert
+    function isValidCheckpoint(data) {
+      return data.reporterId is string && data.reporterId.size() >= 1 && data.reporterId.size() <= 128 &&
+             data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 60 &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+             data.roadName is string && data.roadName.size() >= 2 && data.roadName.size() <= 120 &&
+             data.province is string && data.province.size() >= 2 && data.province.size() <= 60 &&
+             data.category is string && data.category in ['ALCOHOL', 'TRAFFIC_LAW', 'SPEED_TRAP', 'SECURITY', 'CONGESTION'] &&
+             data.severity is string && data.severity in ['LOW', 'MEDIUM', 'HIGH'] &&
+             data.source is string && data.source in ['CROWDSOURCED', 'CHECKDAN_COMMUNITY'] &&
+             data.status is string && data.status in ['active', 'cleared'] &&
+             data.visibility is string && data.visibility == 'public' &&
+             data.lat is number && data.lat >= 5.0 && data.lat <= 21.0 &&
+             data.lng is number && data.lng >= 97.0 && data.lng <= 106.0 &&
+             data.confirmCount is int && data.confirmCount >= 1 && data.confirmCount <= 100000 &&
+             data.clearVotes is int && data.clearVotes >= 0 && data.clearVotes <= 100000 &&
+             (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 400)) &&
+             (!('detourHint' in data) || data.detourHint == null || (data.detourHint is string && data.detourHint.size() <= 240)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // Collection 1: Private per-user profile & preferences
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'homeProvince',
+                         'darkModeEnabled', 'voiceGuidanceEnabled', 'alertRadiusMeters',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'homeProvince',
+                         'darkModeEnabled', 'voiceGuidanceEnabled', 'alertRadiusMeters',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'homeProvince',
+                         'darkModeEnabled', 'voiceGuidanceEnabled', 'alertRadiusMeters',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // Collection 2: Per-user saved routes & detour presets
+      match /saved_routes/{routeId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(routeId);
+        allow list: if isOwner(userId) && isValidId(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(routeId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'name', 'originName', 'destinationName',
+                           'originLat', 'originLng', 'destLat', 'destLng',
+                           'avoidCheckpoints', 'distanceKm', 'estimatedMinutes',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'name', 'originName', 'destinationName',
+                           'originLat', 'originLng', 'destLat', 'destLng',
+                           'avoidCheckpoints', 'distanceKm', 'estimatedMinutes',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidSavedRoute(incoming());
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(routeId) &&
+                         isValidSavedRoute(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'name', 'originName', 'destinationName',
+                           'originLat', 'originLng', 'destLat', 'destLng',
+                           'avoidCheckpoints', 'distanceKm', 'estimatedMinutes',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(routeId);
+      }
+    }
+
+    // Collection 3: Crowdsourced real-time Thai police checkpoints & traffic alerts
+    match /checkpoints/{checkpointId} {
+      allow get: if isSignedIn() && isValidId(checkpointId) && existing().visibility == 'public';
+      allow list: if isSignedIn() && resource.data.visibility == 'public' && resource.data.status == 'active';
+
+      allow create: if isSignedIn() &&
+                       isValidId(checkpointId) &&
+                       incoming().reporterId == request.auth.uid &&
+                       incoming().status == 'active' &&
+                       incoming().confirmCount == 1 &&
+                       incoming().clearVotes == 0 &&
+                       incoming().keys().hasAll([
+                         'reporterId', 'reporterName', 'title', 'roadName', 'province',
+                         'category', 'severity', 'source', 'status', 'visibility',
+                         'lat', 'lng', 'confirmCount', 'clearVotes',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'reporterId', 'reporterName', 'title', 'roadName', 'province',
+                         'category', 'severity', 'source', 'status', 'visibility',
+                         'lat', 'lng', 'confirmCount', 'clearVotes',
+                         'description', 'detourHint',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidCheckpoint(incoming());
+
+      // Action-Based Update Pattern with Terminal State Locking (cleared cannot be mutated)
+      allow update: if isSignedIn() &&
+                       isValidId(checkpointId) &&
+                       isValidCheckpoint(incoming()) &&
+                       existing().status == 'active' &&
+                       incoming().reporterId == existing().reporterId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().visibility == existing().visibility &&
+                       (
+                         // Action 1: Reporter updates details or marks checkpoint cleared
+                         (
+                           existing().reporterId == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'title', 'roadName', 'province', 'category', 'severity',
+                             'status', 'description', 'detourHint', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action 2: Community traveler confirms checkpoint is still active (+1)
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['confirmCount', 'updatedAt']) &&
+                           incoming().confirmCount == existing().confirmCount + 1
+                         ) ||
+                         // Action 3: Community traveler votes checkpoint has cleared (+1)
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['clearVotes', 'updatedAt']) &&
+                           incoming().clearVotes == existing().clearVotes + 1
+                         ) ||
+                         // Action 4: Community consensus (>= 3 clear votes) auto-transitions to cleared
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['clearVotes', 'status', 'updatedAt']) &&
+                           incoming().clearVotes == existing().clearVotes + 1 &&
+                           incoming().clearVotes >= 3 &&
+                           incoming().status == 'cleared'
+                         )
+                       );
+
+      allow delete: if isSignedIn() && isValidId(checkpointId) && existing().reporterId == request.auth.uid;
+    }
+  }
+}

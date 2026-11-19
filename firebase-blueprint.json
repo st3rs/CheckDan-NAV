@@ -1,0 +1,255 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private traveler profile and navigation preferences scoped strictly to the authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID matching the document path."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Traveler display name (1 to 60 characters)."
+        },
+        "homeProvince": {
+          "type": "string",
+          "description": "Default Thai province for local alerts and offline maps."
+        },
+        "darkModeEnabled": {
+          "type": "boolean",
+          "description": "Preferred dark mode UI toggle for night driving."
+        },
+        "voiceGuidanceEnabled": {
+          "type": "boolean",
+          "description": "Whether real-time Thai voice guidance is active."
+        },
+        "alertRadiusMeters": {
+          "type": "integer",
+          "description": "Proximity alert radius in meters (200 to 5000)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "homeProvince",
+        "darkModeEnabled",
+        "voiceGuidanceEnabled",
+        "alertRadiusMeters",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedRoute": {
+      "title": "SavedRoute",
+      "description": "A personal saved navigation route or checkpoint-avoiding detour owned by a traveler.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase UID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Short route label (1 to 100 characters)."
+        },
+        "originName": {
+          "type": "string",
+          "description": "Origin location label."
+        },
+        "destinationName": {
+          "type": "string",
+          "description": "Destination location label."
+        },
+        "originLat": {
+          "type": "number",
+          "description": "Origin latitude."
+        },
+        "originLng": {
+          "type": "number",
+          "description": "Origin longitude."
+        },
+        "destLat": {
+          "type": "number",
+          "description": "Destination latitude."
+        },
+        "destLng": {
+          "type": "number",
+          "description": "Destination longitude."
+        },
+        "avoidCheckpoints": {
+          "type": "boolean",
+          "description": "Whether detour routing avoids active checkpoints."
+        },
+        "distanceKm": {
+          "type": "number",
+          "description": "Estimated route distance in kilometers."
+        },
+        "estimatedMinutes": {
+          "type": "integer",
+          "description": "Estimated travel time in minutes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "originName",
+        "destinationName",
+        "originLat",
+        "originLng",
+        "destLat",
+        "destLng",
+        "avoidCheckpoints",
+        "distanceKm",
+        "estimatedMinutes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CheckpointAlert": {
+      "title": "CheckpointAlert",
+      "description": "Real-time crowdsourced police checkpoint or traffic alert reported by travelers or shared from CheckDan community.",
+      "type": "object",
+      "properties": {
+        "reporterId": {
+          "type": "string",
+          "description": "Firebase UID of the traveler who submitted the alert."
+        },
+        "reporterName": {
+          "type": "string",
+          "description": "Display label of the reporter."
+        },
+        "title": {
+          "type": "string",
+          "description": "Alert headline (2 to 120 characters)."
+        },
+        "roadName": {
+          "type": "string",
+          "description": "Thai road or highway name and direction."
+        },
+        "province": {
+          "type": "string",
+          "description": "Thai province name."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["ALCOHOL", "TRAFFIC_LAW", "SPEED_TRAP", "SECURITY", "CONGESTION"],
+          "description": "Checkpoint or road incident classification."
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["LOW", "MEDIUM", "HIGH"],
+          "description": "Delay/alert severity level."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["CROWDSOURCED", "CHECKDAN_COMMUNITY"],
+          "description": "Source attribution."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "cleared"],
+          "description": "Current operational status; cleared is terminal."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["public"],
+          "description": "Public traveler feed visibility marker."
+        },
+        "lat": {
+          "type": "number",
+          "description": "Latitude within Thailand bounds (5.0 to 21.0)."
+        },
+        "lng": {
+          "type": "number",
+          "description": "Longitude within Thailand bounds (97.0 to 106.0)."
+        },
+        "confirmCount": {
+          "type": "integer",
+          "description": "Number of travelers confirming the checkpoint is still active."
+        },
+        "clearVotes": {
+          "type": "integer",
+          "description": "Number of travelers reporting the checkpoint has cleared."
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional field notes about lanes, setup, or congestion."
+        },
+        "detourHint": {
+          "type": "string",
+          "description": "Optional recommended bypass road or soi."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "reporterId",
+        "reporterName",
+        "title",
+        "roadName",
+        "province",
+        "category",
+        "severity",
+        "source",
+        "status",
+        "visibility",
+        "lat",
+        "lng",
+        "confirmCount",
+        "clearVotes",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Per-user private preferences and profile settings."
+    },
+    "/users/{userId}/saved_routes/{routeId}": {
+      "schema": {
+        "$ref": "#/entities/SavedRoute"
+      },
+      "description": "Per-user saved navigation routes and detour presets."
+    },
+    "/checkpoints/{checkpointId}": {
+      "schema": {
+        "$ref": "#/entities/CheckpointAlert"
+      },
+      "description": "Crowdsourced real-time Thai police checkpoint and traffic alerts."
+    }
+  }
+}

@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">CheckDan Nav</string>
+    <string name="app_tagline">นำทางอัจฉริยะ เลี่ยงด่าน เช็กรถติด และเสียงนำทาง Gemini ภาษาไทย</string>
+    <string name="sign_in_google">เข้าสู่ระบบด้วย Google</string>
+    <string name="sign_in_subtitle">ซิงก์ข้อมูลแจ้งเตือนด่านตรวจแบบเรียลไทม์ เส้นทางโปรด และแผนที่ออฟไลน์ของคุณอย่างปลอดภัย</string>
+    <string name="tab_map">นำทาง</string>
+    <string name="tab_alerts">แจ้งด่าน</string>
+    <string name="tab_copilot">เสียง AI</string>
+    <string name="tab_offline">ออฟไลน์</string>
+    <string name="status_online">ออนไลน์ • ซิงก์เรียลไทม์</string>
+    <string name="status_offline">โหมดออฟไลน์ • เสถียรในจุดอับสัญญาณ</string>
+    <string name="btn_start_nav">เริ่มนำทาง</string>
+    <string name="btn_stop_nav">หยุดนำทาง</string>
+    <string name="btn_report_checkpoint">แจ้งจุดตั้งด่าน</string>
+    <string name="btn_open_checkdan">เปิดเพจ CheckDan</string>
+    <string name="btn_sign_out">ออกจากระบบ</string>
+    <string name="notif_channel_name">แจ้งเตือนด่านตรวจและจราจร</string>
+    <string name="notif_channel_desc">แจ้งเตือนเมื่อเข้าใกล้ด่านตรวจตำรวจหรือจุดรถติดหนัก พร้อมเส้นทางเลี่ยง</string>
+</resources>
