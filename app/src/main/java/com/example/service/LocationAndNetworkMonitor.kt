@@ -19,6 +19,7 @@ import com.google.android.gms.location.Priority
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 private const val TAG = "LocationNetworkMonitor"
 
@@ -43,7 +44,7 @@ class LocationAndNetworkMonitor(private val context: Context) {
 
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                trySend(true)
+                trySend(checkCurrent())
             }
 
             override fun onLost(network: Network) {
@@ -51,7 +52,8 @@ class LocationAndNetworkMonitor(private val context: Context) {
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                val online = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                val online = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
                 trySend(online)
             }
         }
@@ -72,7 +74,7 @@ class LocationAndNetworkMonitor(private val context: Context) {
             } catch (_: Exception) {
             }
         }
-    }
+    }.distinctUntilChanged()
 
     fun hasLocationPermission(): Boolean {
         val fine = ContextCompat.checkSelfPermission(

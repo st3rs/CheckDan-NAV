@@ -9,6 +9,7 @@ import com.example.data.model.AlertSeverity
 import com.example.data.model.AlertSource
 import com.example.data.model.CheckpointAlert
 import com.example.data.model.CheckpointCategory
+import com.example.data.model.RegionalMapPacksData
 import com.example.data.model.SavedRoute
 import com.example.data.model.UserProfile
 import com.google.firebase.Firebase
@@ -273,6 +274,7 @@ class CheckDanFirestoreRepository(
                 listOf(
                     CachedCheckpointEntity(
                         id = "pending_$localId",
+                        regionId = RegionalMapPacksData.regionIdForProvince(cleanProvince),
                         reporterId = auth.currentUser?.uid ?: "offline_user",
                         reporterName = auth.currentUser?.displayName ?: "ผู้ใช้ (รอซิงก์)",
                         title = cleanTitle,
@@ -425,6 +427,7 @@ class CheckDanFirestoreRepository(
         val entities = alerts.map { cp ->
             CachedCheckpointEntity(
                 id = cp.id,
+                regionId = RegionalMapPacksData.regionIdForProvince(cp.province),
                 reporterId = cp.reporterId,
                 reporterName = cp.reporterName,
                 title = cp.title,

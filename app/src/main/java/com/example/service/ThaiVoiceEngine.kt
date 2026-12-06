@@ -8,6 +8,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +23,8 @@ class ThaiVoiceEngine(context: Context) {
     private val appContext = context.applicationContext
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var ttsInitializing = false
+    private var pendingSpeech: String? = null
     private var speechRecognizer: SpeechRecognizer? = null
 
     private val _isSpeaking = MutableStateFlow(false)
@@ -33,17 +36,47 @@ class ThaiVoiceEngine(context: Context) {
     private val _lastSpokenText = MutableStateFlow("")
     val lastSpokenText: StateFlow<String> = _lastSpokenText.asStateFlow()
 
-    init {
+    private val _isOfflineThaiVoiceReady = MutableStateFlow(true)
+    val isOfflineThaiVoiceReady: StateFlow<Boolean> = _isOfflineThaiVoiceReady.asStateFlow()
+
+    private val _voiceEngineStatusLabel = MutableStateFlow("เสียงนำทางไทยในเครื่องพร้อมทำงานออฟไลน์")
+    val voiceEngineStatusLabel: StateFlow<String> = _voiceEngineStatusLabel.asStateFlow()
+
+    fun warmUpOfflineVoice() {
+        ensureTtsInitialized()
+    }
+
+    private fun ensureTtsInitialized() {
+        if (ttsReady || ttsInitializing) return
+        ttsInitializing = true
         tts = TextToSpeech(appContext) { status ->
+            ttsInitializing = false
             if (status == TextToSpeech.SUCCESS) {
+                val engine = tts
                 val thaiLocale = Locale.Builder().setLanguage("th").setRegion("TH").build()
-                val result = tts?.setLanguage(thaiLocale)
-                if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                val langResult = engine?.setLanguage(thaiLocale)
+
+                // Actively prefer an installed offline Thai voice so dead-zone speech never blocks on network
+                val selectedOfflineVoice = selectPreferredOfflineThaiVoice(engine)
+                if (selectedOfflineVoice != null) {
+                    engine?.voice = selectedOfflineVoice
+                    _isOfflineThaiVoiceReady.value = true
+                    _voiceEngineStatusLabel.value = "เสียงไทยออฟไลน์ในเครื่อง (พร้อมใช้งาน 100%)"
+                } else if (
+                    langResult != TextToSpeech.LANG_MISSING_DATA &&
+                    langResult != TextToSpeech.LANG_NOT_SUPPORTED
+                ) {
+                    _isOfflineThaiVoiceReady.value = true
+                    _voiceEngineStatusLabel.value = "เสียงภาษาไทยมาตรฐานพร้อมใช้งานออฟไลน์"
+                } else {
                     Log.w(TAG, "Thai TTS data missing on device; falling back to default locale")
+                    _isOfflineThaiVoiceReady.value = false
+                    _voiceEngineStatusLabel.value = "ใช้เสียงระบบสำรอง (แนะนำติดตั้งข้อมูลเสียงไทยในเครื่อง)"
                 }
-                tts?.setSpeechRate(1.02f)
-                tts?.setPitch(1.0f)
-                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+
+                engine?.setSpeechRate(1.0f)
+                engine?.setPitch(1.0f)
+                engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         _isSpeaking.value = true
                     }
@@ -58,9 +91,33 @@ class ThaiVoiceEngine(context: Context) {
                     }
                 })
                 ttsReady = true
+                val queued = pendingSpeech
+                pendingSpeech = null
+                if (!queued.isNullOrBlank()) {
+                    engine?.speak(queued, TextToSpeech.QUEUE_FLUSH, null, UUID.randomUUID().toString())
+                }
             } else {
                 Log.e(TAG, "TextToSpeech init failed with status $status")
+                _isOfflineThaiVoiceReady.value = false
+                _voiceEngineStatusLabel.value = "ไม่สามารถเริ่มระบบเสียง TTS ได้"
             }
+        }
+    }
+
+    private fun selectPreferredOfflineThaiVoice(engine: TextToSpeech?): Voice? {
+        return try {
+            val voices = engine?.voices ?: return null
+            val thaiVoices = voices.filter { voice ->
+                voice.locale?.language?.equals("th", ignoreCase = true) == true
+            }
+            // Prefer high-quality local offline Thai voice that requires no network connection
+            thaiVoices
+                .filter { !it.isNetworkConnectionRequired }
+                .maxByOrNull { it.quality }
+                ?: thaiVoices.maxByOrNull { it.quality }
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to query installed TTS voices", e)
+            null
         }
     }
 
@@ -73,7 +130,8 @@ class ThaiVoiceEngine(context: Context) {
         if (clean.isBlank()) return
         _lastSpokenText.value = clean
         if (!ttsReady) {
-            Log.w(TAG, "TTS not ready yet for: $clean")
+            pendingSpeech = clean
+            ensureTtsInitialized()
             return
         }
         val mode = if (flushQueue) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
@@ -86,6 +144,7 @@ class ThaiVoiceEngine(context: Context) {
     }
 
     fun startListeningThai(
+        preferOffline: Boolean = false,
         onPartialResult: (String) -> Unit,
         onFinalResult: (String) -> Unit,
         onError: (String) -> Unit
@@ -156,6 +215,9 @@ class ThaiVoiceEngine(context: Context) {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "th-TH")
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                if (preferOffline) {
+                    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                }
             }
             recognizer.startListening(intent)
         } catch (e: Exception) {

@@ -148,11 +148,48 @@ data class RouteOption(
     val offlineReady: Boolean = true
 )
 
+enum class NavigationDataMode(val badgeTh: String, val subtitleTh: String) {
+    LIVE_STREAMING(
+        badgeTh = "จราจรสดออนไลน์",
+        subtitleTh = "สตรีมจราจรเรียลไทม์และแคชลงเครื่องอัตโนมัติ"
+    ),
+    LOCAL_CACHED_AUTO(
+        badgeTh = "ออฟไลน์อัตโนมัติ • ข้อมูลแคช",
+        subtitleTh = "สัญญาณขาดหาย ระบบสลับใช้แผนที่และจราจรแคชในเครื่องอัตโนมัติ"
+    ),
+    LOCAL_CACHED_MANUAL(
+        badgeTh = "โหมดออฟไลน์ • จุดอับสัญญาณ",
+        subtitleTh = "ใช้แพ็กแผนที่ภูมิภาคและเสียงนำทางภาษาไทยในเครื่อง 100%"
+    )
+}
+
+data class RegionPackDownloadProgress(
+    val regionId: String,
+    val progress: Float,
+    val stageLabelTh: String
+)
+
+data class OfflineFailoverStatus(
+    val dataMode: NavigationDataMode = NavigationDataMode.LIVE_STREAMING,
+    val isSystemOnline: Boolean = true,
+    val activeRegionId: String = "bkk_metro",
+    val activeRegionNameTh: String = "กรุงเทพฯ และปริมณฑล",
+    val isActiveRegionDownloaded: Boolean = true,
+    val lastTrafficSnapshotEpochMs: Long = 0L,
+    val cachedCorridorsCount: Int = 0,
+    val cachedCheckpointsCount: Int = 0,
+    val transitionBannerTh: String? = null
+)
+
 data class RoadCorridor(
+    val id: String = "",
+    val regionId: String = "bkk_metro",
     val nameTh: String,
     val province: String,
     val trafficLevel: TrafficLevel,
-    val points: List<LatLngPoint>
+    val avgSpeedKmh: Int = 45,
+    val points: List<LatLngPoint>,
+    val cachedAtEpochMs: Long = 0L
 )
 
 data class RoutePreset(

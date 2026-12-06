@@ -213,6 +213,9 @@ private fun AuthenticatedCheckDanApp(currentUserId: String) {
                                 },
                                 onOpenVoiceCoPilot = {
                                     selectedTab = 2
+                                },
+                                onOpenOfflinePacks = {
+                                    selectedTab = 3
                                 }
                             )
                             1 -> CheckpointsFeedScreen(
@@ -225,7 +228,13 @@ private fun AuthenticatedCheckDanApp(currentUserId: String) {
                                 }
                             )
                             2 -> GeminiCoPilotScreen(viewModel = viewModel)
-                            else -> OfflineMapsScreen(viewModel = viewModel)
+                            else -> OfflineMapsScreen(
+                                viewModel = viewModel,
+                                onOpenRegionOnMap = { regionId ->
+                                    viewModel.selectRegionOnMap(regionId)
+                                    selectedTab = 0
+                                }
+                            )
                         }
                     }
                 }

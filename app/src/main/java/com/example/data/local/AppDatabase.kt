@@ -8,10 +8,11 @@ import androidx.room.RoomDatabase
 @Database(
     entities = [
         OfflineMapRegionEntity::class,
+        CachedRoadCorridorEntity::class,
         CachedCheckpointEntity::class,
         PendingReportEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

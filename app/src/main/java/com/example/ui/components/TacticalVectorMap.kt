@@ -12,7 +12,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -37,8 +36,8 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.AlertSeverity
 import com.example.data.model.CheckpointAlert
 import com.example.data.model.LatLngPoint
+import com.example.data.model.RoadCorridor
 import com.example.data.model.RoutePreset
-import com.example.data.model.ThailandMapData
 import com.example.data.model.TrafficLevel
 import kotlin.math.hypot
 
@@ -47,6 +46,8 @@ fun TacticalVectorMap(
     preset: RoutePreset,
     useDetourRoute: Boolean,
     vehiclePosition: LatLngPoint,
+    roadCorridors: List<RoadCorridor>,
+    isUsingCachedTraffic: Boolean,
     checkpoints: List<CheckpointAlert>,
     selectedCheckpoint: CheckpointAlert?,
     showTrafficLayer: Boolean,
@@ -78,16 +79,24 @@ fun TacticalVectorMap(
         label = "pulseAlpha"
     )
 
-    // Compute geographic bounds around the active preset's routes + nearby checkpoints
-    val allRoutePoints = remember(preset) {
-        preset.primaryRoute.waypoints + preset.detourRoute.waypoints
+    // Compute geographic bounds around the active preset's routes + regional road corridors
+    val allRoutePoints = remember(preset, roadCorridors) {
+        val corridorPts = roadCorridors.flatMap { it.points }
+        preset.primaryRoute.waypoints + preset.detourRoute.waypoints + corridorPts
     }
     val bounds = remember(allRoutePoints) {
-        val minLat = (allRoutePoints.minOfOrNull { it.lat } ?: 13.71) - 0.025
-        val maxLat = (allRoutePoints.maxOfOrNull { it.lat } ?: 13.82) + 0.025
-        val minLng = (allRoutePoints.minOfOrNull { it.lng } ?: 100.51) - 0.025
-        val maxLng = (allRoutePoints.maxOfOrNull { it.lng } ?: 100.65) + 0.025
-        GeoBounds(minLat, maxLat, minLng, maxLng)
+        val rawMinLat = allRoutePoints.minOfOrNull { it.lat } ?: 13.71
+        val rawMaxLat = allRoutePoints.maxOfOrNull { it.lat } ?: 13.82
+        val rawMinLng = allRoutePoints.minOfOrNull { it.lng } ?: 100.51
+        val rawMaxLng = allRoutePoints.maxOfOrNull { it.lng } ?: 100.65
+        val latPad = ((rawMaxLat - rawMinLat) * 0.22).coerceAtLeast(0.025)
+        val lngPad = ((rawMaxLng - rawMinLng) * 0.22).coerceAtLeast(0.025)
+        GeoBounds(
+            minLat = rawMinLat - latPad,
+            maxLat = rawMaxLat + latPad,
+            minLng = rawMinLng - lngPad,
+            maxLng = rawMaxLng + lngPad
+        )
     }
 
     val mapBgColor = if (isDarkTheme) Color(0xFF091124) else Color(0xFFEAF1F8)
@@ -99,6 +108,19 @@ fun TacticalVectorMap(
     val amberRoute = if (isDarkTheme) Color(0xFFFFB020) else Color(0xFFD97706)
     val crimsonAlert = if (isDarkTheme) Color(0xFFFF4D5E) else Color(0xFFDC2626)
     val cyanVehicle = if (isDarkTheme) Color(0xFF38BDF8) else Color(0xFF0284C7)
+
+    // Pre-measure Thai road labels once outside Canvas.onDraw to prevent 60fps layout stalls
+    val measuredCorridorLabels = remember(roadCorridors, isDarkTheme) {
+        val style = TextStyle(
+            color = labelTextColor,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium
+        )
+        roadCorridors.associate { corridor ->
+            val label = "${corridor.nameTh} (${corridor.avgSpeedKmh} กม./ชม.)"
+            corridor.id to textMeasurer.measure(text = label, style = style)
+        }
+    }
 
     var lastCanvasSize by remember { mutableStateOf(Offset(1f, 1f)) }
 
@@ -153,7 +175,7 @@ fun TacticalVectorMap(
                 gy += step
             }
 
-            // 2. Stylized Chao Phraya / Ping River contour ribbon for local Thai spatial context
+            // 2. Stylized river / valley contour ribbon for local Thai spatial context
             val riverPath = Path().apply {
                 moveTo(size.width * 0.12f + panOffset.x * 0.4f, 0f)
                 cubicTo(
@@ -168,65 +190,61 @@ fun TacticalVectorMap(
                 style = Stroke(width = 30f * zoom.coerceAtMost(1.6f), cap = StrokeCap.Round)
             )
 
-            // 3. Arterial Thai corridors & real-time traffic heat layer
-            if (preset.province == "กรุงเทพมหานคร") {
-                ThailandMapData.bangkokCorridors.forEach { corridor ->
-                    val projected = corridor.points.map { project(it, size.width, size.height) }
-                    if (projected.size >= 2) {
-                        val path = buildSmoothPath(projected)
-                        // Base asphalt road casing
+            // 3. Regional Vector Road Corridors & Live/Cached Traffic Heat Layer
+            val cachedTrafficDash = if (isUsingCachedTraffic) {
+                PathEffect.dashPathEffect(floatArrayOf(20f, 10f), 0f)
+            } else {
+                null
+            }
+            roadCorridors.forEach { corridor ->
+                val projected = corridor.points.map { project(it, size.width, size.height) }
+                if (projected.size >= 2) {
+                    val path = buildSmoothPath(projected)
+                    // Base asphalt road casing
+                    drawPath(
+                        path = path,
+                        color = baseRoadColor,
+                        style = Stroke(
+                            width = 14f,
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
+                    )
+                    if (showTrafficLayer) {
+                        val trafficColor = when (corridor.trafficLevel) {
+                            TrafficLevel.CLEAR -> emeraldRoute.copy(alpha = if (isUsingCachedTraffic) 0.42f else 0.55f)
+                            TrafficLevel.MODERATE -> amberRoute.copy(alpha = if (isUsingCachedTraffic) 0.58f else 0.72f)
+                            TrafficLevel.HEAVY -> crimsonAlert.copy(alpha = if (isUsingCachedTraffic) 0.64f else 0.80f)
+                        }
                         drawPath(
                             path = path,
-                            color = baseRoadColor,
+                            color = trafficColor,
                             style = Stroke(
-                                width = 14f,
+                                width = 6f,
                                 cap = StrokeCap.Round,
-                                join = StrokeJoin.Round
+                                join = StrokeJoin.Round,
+                                pathEffect = cachedTrafficDash
                             )
                         )
-                        if (showTrafficLayer) {
-                            val trafficColor = when (corridor.trafficLevel) {
-                                TrafficLevel.CLEAR -> emeraldRoute.copy(alpha = 0.45f)
-                                TrafficLevel.MODERATE -> amberRoute.copy(alpha = 0.65f)
-                                TrafficLevel.HEAVY -> crimsonAlert.copy(alpha = 0.72f)
-                            }
-                            drawPath(
-                                path = path,
-                                color = trafficColor,
-                                style = Stroke(
-                                    width = 6f,
-                                    cap = StrokeCap.Round,
-                                    join = StrokeJoin.Round
-                                )
-                            )
-                        }
-                        val mid = projected[projected.size / 2]
-                        if (mid.x in 20f..(size.width - 140f) && mid.y in 80f..(size.height - 120f)) {
-                            val measured = textMeasurer.measure(
-                                text = corridor.nameTh,
-                                style = TextStyle(
-                                    color = labelTextColor,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            )
-                            drawText(
-                                textLayoutResult = measured,
-                                topLeft = Offset(mid.x - measured.size.width / 2f, mid.y - 24f)
-                            )
-                        }
+                    }
+                    val mid = projected[projected.size / 2]
+                    val measured = measuredCorridorLabels[corridor.id]
+                    if (measured != null && mid.x in 24f..(size.width - 140f) && mid.y in 90f..(size.height - 130f)) {
+                        drawText(
+                            textLayoutResult = measured,
+                            topLeft = Offset(mid.x - measured.size.width / 2f, mid.y - 24f)
+                        )
                     }
                 }
             }
 
-            // 4. Primary Route (Amber/Red dashed if detour is selected; solid if chosen)
+            // 4. Primary Route vs Recommended Detour Route
             val primaryPts = preset.primaryRoute.waypoints.map { project(it, size.width, size.height) }
             val detourPts = preset.detourRoute.waypoints.map { project(it, size.width, size.height) }
 
             val primaryPath = buildSmoothPath(primaryPts)
             val detourPath = buildSmoothPath(detourPts)
 
-            // Draw unselected route first
             if (useDetourRoute) {
                 drawPath(
                     path = primaryPath,
@@ -237,7 +255,6 @@ fun TacticalVectorMap(
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 14f), 0f)
                     )
                 )
-                // Draw glowing active Detour Route
                 drawPath(
                     path = detourPath,
                     color = emeraldRoute.copy(alpha = 0.25f),
@@ -287,25 +304,21 @@ fun TacticalVectorMap(
                     }
                     val isSelected = selectedCheckpoint?.id == cp.id
 
-                    // Pulsing radar ring
                     drawCircle(
                         color = pinColor.copy(alpha = pulseAlpha),
                         radius = if (isSelected) pulseRadius * 1.35f else pulseRadius,
                         center = p
                     )
-                    // Outer halo
                     drawCircle(
                         color = Color.White,
                         radius = if (isSelected) 20f else 15f,
                         center = p
                     )
-                    // Core badge
                     drawCircle(
                         color = pinColor,
                         radius = if (isSelected) 16f else 11.5f,
                         center = p
                     )
-                    // Inner exclamation dot
                     drawCircle(
                         color = Color.White,
                         radius = 3.5f,

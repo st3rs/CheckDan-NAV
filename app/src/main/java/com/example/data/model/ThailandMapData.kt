@@ -35,7 +35,10 @@ object ThailandMapData {
             centerLat = 13.7563,
             centerLng = 100.5450,
             downloaded = true,
-            lastSyncedEpochMs = System.currentTimeMillis()
+            lastSyncedEpochMs = System.currentTimeMillis(),
+            cachedCorridorsCount = 6,
+            cachedCheckpointsCount = 3,
+            lastTrafficSnapshotEpochMs = System.currentTimeMillis()
         ),
         OfflineMapRegionEntity(
             regionId = "north_cm",
@@ -47,7 +50,10 @@ object ThailandMapData {
             centerLat = 18.7883,
             centerLng = 98.9853,
             downloaded = true,
-            lastSyncedEpochMs = System.currentTimeMillis()
+            lastSyncedEpochMs = System.currentTimeMillis(),
+            cachedCorridorsCount = 3,
+            cachedCheckpointsCount = 1,
+            lastTrafficSnapshotEpochMs = System.currentTimeMillis()
         ),
         OfflineMapRegionEntity(
             regionId = "east_pattaya",
@@ -99,81 +105,14 @@ object ThailandMapData {
         )
     )
 
+    fun corridorsForRegion(regionId: String): List<RoadCorridor> =
+        RegionalMapPacksData.regionalCorridorsByRegion[regionId].orEmpty()
+
+    fun allRoutePresets(): List<RoutePreset> =
+        routePresets + RegionalMapPacksData.extendedRegionalPresets
+
     // Bundled Thai arterial corridors for the High-Stability Offline Vector Map Engine
-    val bangkokCorridors = listOf(
-        RoadCorridor(
-            nameTh = "ถนนพระราม 9",
-            province = "กรุงเทพมหานคร",
-            trafficLevel = TrafficLevel.HEAVY,
-            points = listOf(
-                LatLngPoint(13.7582, 100.5655),
-                LatLngPoint(13.7550, 100.5760),
-                LatLngPoint(13.7518, 100.5920),
-                LatLngPoint(13.7480, 100.6150),
-                LatLngPoint(13.7435, 100.6420)
-            )
-        ),
-        RoadCorridor(
-            nameTh = "ถนนเพชรบุรีตัดใหม่ (ทางเลี่ยง)",
-            province = "กรุงเทพมหานคร",
-            trafficLevel = TrafficLevel.CLEAR,
-            points = listOf(
-                LatLngPoint(13.7512, 100.5410),
-                LatLngPoint(13.7478, 100.5640),
-                LatLngPoint(13.7445, 100.5850),
-                LatLngPoint(13.7418, 100.6060),
-                LatLngPoint(13.7395, 100.6350)
-            )
-        ),
-        RoadCorridor(
-            nameTh = "ถนนสุขุมวิท",
-            province = "กรุงเทพมหานคร",
-            trafficLevel = TrafficLevel.MODERATE,
-            points = listOf(
-                LatLngPoint(13.7450, 100.5340),
-                LatLngPoint(13.7375, 100.5605),
-                LatLngPoint(13.7295, 100.5785),
-                LatLngPoint(13.7195, 100.5940),
-                LatLngPoint(13.7055, 100.6015)
-            )
-        ),
-        RoadCorridor(
-            nameTh = "ถนนรัชดาภิเษก",
-            province = "กรุงเทพมหานคร",
-            trafficLevel = TrafficLevel.MODERATE,
-            points = listOf(
-                LatLngPoint(13.8065, 100.5745),
-                LatLngPoint(13.7885, 100.5740),
-                LatLngPoint(13.7670, 100.5700),
-                LatLngPoint(13.7550, 100.5660),
-                LatLngPoint(13.7375, 100.5605)
-            )
-        ),
-        RoadCorridor(
-            nameTh = "ทางด่วนศรีรัช / วิภาวดีรังสิต",
-            province = "กรุงเทพมหานคร",
-            trafficLevel = TrafficLevel.CLEAR,
-            points = listOf(
-                LatLngPoint(13.8160, 100.5585),
-                LatLngPoint(13.7920, 100.5565),
-                LatLngPoint(13.7690, 100.5480),
-                LatLngPoint(13.7570, 100.5380),
-                LatLngPoint(13.7360, 100.5250)
-            )
-        ),
-        RoadCorridor(
-            nameTh = "ถนนลาดพร้าว - ประดิษฐ์มนูธรรม",
-            province = "กรุงเทพมหานคร",
-            trafficLevel = TrafficLevel.HEAVY,
-            points = listOf(
-                LatLngPoint(13.8130, 100.5610),
-                LatLngPoint(13.8020, 100.5840),
-                LatLngPoint(13.7880, 100.6060),
-                LatLngPoint(13.7720, 100.6250),
-                LatLngPoint(13.7580, 100.6380)
-            )
-        )
-    )
+    val bangkokCorridors = RegionalMapPacksData.regionalCorridorsByRegion["bkk_metro"].orEmpty()
 
     val routePresets = listOf(
         RoutePreset(

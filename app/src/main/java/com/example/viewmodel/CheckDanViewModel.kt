@@ -11,8 +11,8 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.local.AppDatabase
-import com.example.data.local.OfflineDao
 import com.example.data.local.OfflineMapRegionEntity
+import com.example.data.local.OfflineMapRepository
 import com.example.data.local.PendingReportEntity
 import com.example.data.local.PreferencesManager
 import com.example.data.local.UserNavPreferences
@@ -25,6 +25,10 @@ import com.example.data.model.CheckpointAlert
 import com.example.data.model.CheckpointCategory
 import com.example.data.model.LatLngPoint
 import com.example.data.model.MapEngineMode
+import com.example.data.model.NavigationDataMode
+import com.example.data.model.OfflineFailoverStatus
+import com.example.data.model.RegionPackDownloadProgress
+import com.example.data.model.RoadCorridor
 import com.example.data.model.RouteOption
 import com.example.data.model.RoutePreset
 import com.example.data.model.SavedRoute
@@ -32,6 +36,7 @@ import com.example.data.model.ThailandMapData
 import com.example.data.remote.CheckDanFirestoreRepository
 import com.example.data.remote.GeminiNavigationService
 import com.example.service.LocationAndNetworkMonitor
+import com.example.service.OfflineNavigationEngine
 import com.example.service.ProximityNotificationHelper
 import com.example.service.ThaiVoiceEngine
 import com.google.firebase.Firebase
@@ -39,6 +44,7 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,6 +53,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -91,10 +101,11 @@ data class VoiceCoPilotState(
     val errorMessage: String? = null
 )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class CheckDanViewModel(
     private val currentUserId: String,
     private val firestoreRepository: CheckDanFirestoreRepository,
-    private val offlineDao: OfflineDao,
+    private val offlineMapRepository: OfflineMapRepository,
     private val preferencesManager: PreferencesManager,
     private val geminiService: GeminiNavigationService,
     private val voiceEngine: ThaiVoiceEngine,
@@ -108,9 +119,14 @@ class CheckDanViewModel(
     val isSystemOnline: StateFlow<Boolean> = locationNetworkMonitor.observeNetworkOnline()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
 
-    val isEffectiveOffline: StateFlow<Boolean> = combine(isSystemOnline, preferences) { online, prefs ->
-        !online || prefs.offlineModeForced
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
+    val dataMode: StateFlow<NavigationDataMode> = combine(isSystemOnline, preferences) { online, prefs ->
+        OfflineNavigationEngine.resolveDataMode(online, prefs.offlineModeForced)
+    }.distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), NavigationDataMode.LIVE_STREAMING)
+
+    val isEffectiveOffline: StateFlow<Boolean> = dataMode
+        .map { it != NavigationDataMode.LIVE_STREAMING }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
 
     val isGoogleMapsKeyConfigured: Boolean =
         BuildConfig.MAPS_API_KEY.isNotBlank() &&
@@ -121,6 +137,14 @@ class CheckDanViewModel(
 
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+
+    private val _transitionBanner = MutableStateFlow<String?>(null)
+    private val _regionDownloadProgress = MutableStateFlow<Map<String, RegionPackDownloadProgress>>(emptyMap())
+    val regionDownloadProgress: StateFlow<Map<String, RegionPackDownloadProgress>> =
+        _regionDownloadProgress.asStateFlow()
+
+    private val _isRefreshingCaches = MutableStateFlow(false)
+    val isRefreshingCaches: StateFlow<Boolean> = _isRefreshingCaches.asStateFlow()
 
     // Live Firestore checkpoints with two-tier Flow error unwrapping
     private val liveCheckpointsFlow = firestoreRepository.observeActiveCheckpoints()
@@ -135,7 +159,7 @@ class CheckDanViewModel(
             emit(emptyList())
         }
 
-    private val cachedCheckpointsFlow = offlineDao.observeCachedCheckpoints()
+    private val cachedCheckpointsFlow = offlineMapRepository.cachedCheckpoints
 
     // Combined resilient checkpoint feed: live Firestore + offline Room cache + bundled Thai dead-zone seed
     val activeCheckpoints: StateFlow<List<CheckpointAlert>> = combine(
@@ -193,17 +217,92 @@ class CheckDanViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val offlineRegions: StateFlow<List<OfflineMapRegionEntity>> = offlineDao.observeRegions()
+    val offlineRegions: StateFlow<List<OfflineMapRegionEntity>> = offlineMapRepository.regions
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ThailandMapData.defaultOfflineRegions)
 
-    val pendingOfflineReports: StateFlow<List<PendingReportEntity>> = offlineDao.observePendingReports()
+    val pendingOfflineReports: StateFlow<List<PendingReportEntity>> = offlineMapRepository.pendingReports
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     val isSpeaking: StateFlow<Boolean> = voiceEngine.isSpeaking
     val isListening: StateFlow<Boolean> = voiceEngine.isListening
+    val isOfflineThaiVoiceReady: StateFlow<Boolean> = voiceEngine.isOfflineThaiVoiceReady
+    val voiceEngineStatusLabel: StateFlow<String> = voiceEngine.voiceEngineStatusLabel
 
     private val _navState = MutableStateFlow(NavigationHudState())
     val navState: StateFlow<NavigationHudState> = _navState.asStateFlow()
+
+    private val activeRegionIdFlow: StateFlow<String> = _navState
+        .map { it.selectedPreset.regionId }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), "bkk_metro")
+
+    /**
+     * Automatically switches road traffic source between Live Streaming (persisting snapshots to Room)
+     * and Local Cached Room Data whenever internet signal drops or offline mode is enabled.
+     */
+    val activeRoadCorridors: StateFlow<List<RoadCorridor>> = combine(
+        dataMode,
+        activeRegionIdFlow
+    ) { mode, regionId -> mode to regionId }
+        .flatMapLatest { (mode, regionId) ->
+            if (mode == NavigationDataMode.LIVE_STREAMING) {
+                OfflineNavigationEngine.observeLiveTrafficStream(regionId)
+                    .onEach { liveSnapshot ->
+                        offlineMapRepository.cacheLiveTrafficSnapshot(regionId, liveSnapshot)
+                    }
+            } else {
+                offlineMapRepository.observeCachedCorridorsForRegion(regionId)
+                    .map { cached ->
+                        cached.ifEmpty { ThailandMapData.corridorsForRegion(regionId) }
+                    }
+            }
+        }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000L),
+            ThailandMapData.bangkokCorridors
+        )
+
+    val offlineFailoverStatus: StateFlow<OfflineFailoverStatus> = combine(
+        dataMode,
+        isSystemOnline,
+        activeRegionIdFlow,
+        offlineRegions,
+        activeRoadCorridors,
+        activeCheckpoints,
+        offlineMapRepository.latestTrafficSnapshotEpochMs,
+        _transitionBanner
+    ) { values ->
+        val mode = values[0] as NavigationDataMode
+        val online = values[1] as Boolean
+        val regionId = values[2] as String
+        @Suppress("UNCHECKED_CAST")
+        val regions = values[3] as List<OfflineMapRegionEntity>
+        @Suppress("UNCHECKED_CAST")
+        val corridors = values[4] as List<RoadCorridor>
+        @Suppress("UNCHECKED_CAST")
+        val checkpoints = values[5] as List<CheckpointAlert>
+        val latestGlobalSnapshot = values[6] as Long
+        val banner = values[7] as String?
+
+        val region = regions.firstOrNull { it.regionId == regionId }
+        val snapshotEpoch = maxOf(
+            region?.lastTrafficSnapshotEpochMs ?: 0L,
+            corridors.maxOfOrNull { it.cachedAtEpochMs } ?: 0L,
+            latestGlobalSnapshot
+        )
+        OfflineFailoverStatus(
+            dataMode = mode,
+            isSystemOnline = online,
+            activeRegionId = regionId,
+            activeRegionNameTh = region?.nameTh ?: "กรุงเทพฯ และปริมณฑล",
+            isActiveRegionDownloaded = region?.downloaded == true,
+            lastTrafficSnapshotEpochMs = snapshotEpoch,
+            cachedCorridorsCount = corridors.size,
+            cachedCheckpointsCount = checkpoints.size,
+            transitionBannerTh = banner
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), OfflineFailoverStatus())
 
     private val _selectedCheckpoint = MutableStateFlow<CheckpointAlert?>(null)
     val selectedCheckpoint: StateFlow<CheckpointAlert?> = _selectedCheckpoint.asStateFlow()
@@ -243,13 +342,13 @@ class CheckDanViewModel(
 
     private var navigationLoopJob: Job? = null
     private var locationJob: Job? = null
+    private var bannerClearJob: Job? = null
+    private val regionDownloadJobs = mutableMapOf<String, Job>()
     private val notifiedCheckpointIds = mutableSetOf<String>()
 
     init {
         viewModelScope.launch {
-            if (offlineDao.regionCount() == 0) {
-                offlineDao.insertRegions(ThailandMapData.defaultOfflineRegions)
-            }
+            offlineMapRepository.ensureSeeded()
             val user = Firebase.auth.currentUser
             if (user != null) {
                 val prefs = preferences.value
@@ -263,17 +362,57 @@ class CheckDanViewModel(
             }
         }
 
-        // Auto-sync queued offline reports when network comes back online
+        // Automatic Live-to-Cached Failover Watcher: announces transitions in Thai & syncs queued reports
         viewModelScope.launch {
-            isEffectiveOffline.collect { offline ->
-                if (!offline) {
+            var previousMode: NavigationDataMode? = null
+            dataMode.collect { nextMode ->
+                val prev = previousMode
+                previousMode = nextMode
+
+                if (nextMode == NavigationDataMode.LIVE_STREAMING) {
                     val synced = firestoreRepository.syncPendingOfflineReports()
                     if (synced > 0) {
                         _snackbarMessage.value = "ซิงก์รายงานด่านตรวจออฟไลน์ $synced รายการขึ้นระบบเรียบร้อยแล้ว"
                     }
                 }
+
+                if (prev != null && prev != nextMode) {
+                    val status = offlineFailoverStatus.value
+                    val speech = OfflineNavigationEngine.buildModeTransitionSpeechTh(
+                        previous = prev,
+                        next = nextMode,
+                        regionNameTh = status.activeRegionNameTh,
+                        isRegionDownloaded = status.isActiveRegionDownloaded,
+                        lastSnapshotEpochMs = status.lastTrafficSnapshotEpochMs
+                    )
+                    if (!speech.isNullOrBlank()) {
+                        showTransitionBanner(speech)
+                        _navState.update { it.copy(lastVoiceBanner = speech) }
+                        if (preferences.value.voiceGuidanceEnabled) {
+                            voiceEngine.speakThai(speech)
+                        }
+                    }
+                }
             }
         }
+    }
+
+    private fun showTransitionBanner(message: String) {
+        _transitionBanner.value = message
+        bannerClearJob?.cancel()
+        bannerClearJob = viewModelScope.launch {
+            delay(7500L)
+            _transitionBanner.value = null
+        }
+    }
+
+    fun dismissTransitionBanner() {
+        bannerClearJob?.cancel()
+        _transitionBanner.value = null
+    }
+
+    fun warmUpOfflineThaiVoice() {
+        voiceEngine.warmUpOfflineVoice()
     }
 
     fun clearSnackbar() {
@@ -332,12 +471,19 @@ class CheckDanViewModel(
     }
 
     fun focusDetourForCheckpoint(alert: CheckpointAlert) {
-        val matchingPreset = ThailandMapData.routePresets.firstOrNull {
+        val matchingPreset = ThailandMapData.allRoutePresets().firstOrNull {
             it.province == alert.province
-        } ?: ThailandMapData.routePresets.first()
+        } ?: ThailandMapData.allRoutePresets().first()
         selectRoutePreset(matchingPreset)
         setUseDetourRoute(true)
         _selectedCheckpoint.value = alert
+    }
+
+    fun selectRegionOnMap(regionId: String) {
+        val matchingPreset = ThailandMapData.allRoutePresets().firstOrNull {
+            it.regionId == regionId
+        } ?: ThailandMapData.allRoutePresets().first()
+        selectRoutePreset(matchingPreset)
     }
 
     fun startNavigation() {
@@ -345,16 +491,21 @@ class CheckDanViewModel(
         notifiedCheckpointIds.clear()
         navigationLoopJob?.cancel()
 
+        val isOfflineNow = isEffectiveOffline.value
         val initialStep = route.steps.firstOrNull()
         val openingMsg = buildString {
-            append("เริ่มนำทางไป${route.destinationName} ")
+            if (isOfflineNow) {
+                append("เริ่มนำทางออฟไลน์ไป${route.destinationName} ")
+            } else {
+                append("เริ่มนำทางไป${route.destinationName} ")
+            }
             if (route.isDetourRecommended) {
                 append("ใช้เส้นทางเลี่ยงด่าน ระยะทาง ${route.distanceKm} กิโลเมตร ใช้เวลาประมาณ ${route.estimatedMinutes} นาที ")
             } else {
                 append("ระยะทาง ${route.distanceKm} กิโลเมตร ใช้เวลาประมาณ ${route.estimatedMinutes} นาที ")
             }
             if (initialStep != null) {
-                append("คำแนะนำแรก: ${initialStep.instructionTh}")
+                append(OfflineNavigationEngine.buildAccurateThaiTurnGuidance(initialStep, isOffline = isOfflineNow))
             }
         }
         _navState.update {
@@ -369,7 +520,7 @@ class CheckDanViewModel(
         }
 
         if (preferences.value.voiceGuidanceEnabled) {
-            speakNavigationInstruction(openingMsg, useGeminiPolish = !isEffectiveOffline.value)
+            speakNavigationInstruction(openingMsg, useGeminiPolish = !isOfflineNow)
         }
 
         navigationLoopJob = viewModelScope.launch {
@@ -401,10 +552,14 @@ class CheckDanViewModel(
 
                 if (stepIdx != prevStepIdx && stepIdx < steps.size) {
                     val step = steps[stepIdx]
-                    val rawGuide = "อีก ${step.distanceMeters} เมตร ${step.instructionTh}"
-                    _navState.update { it.copy(lastVoiceBanner = rawGuide) }
+                    val offlineStepGuide = OfflineNavigationEngine.buildAccurateThaiTurnGuidance(
+                        step = step,
+                        isOffline = isEffectiveOffline.value
+                    )
+                    _navState.update { it.copy(lastVoiceBanner = offlineStepGuide) }
                     if (preferences.value.voiceGuidanceEnabled) {
-                        speakNavigationInstruction(rawGuide, useGeminiPolish = false)
+                        // Use deterministic low-latency Thai speech for turn cues so timing stays accurate even on weak signal
+                        speakNavigationInstruction(offlineStepGuide, useGeminiPolish = false)
                     }
                 }
             }
@@ -466,7 +621,11 @@ class CheckDanViewModel(
             _navState.update { it.copy(approachingAlert = cp, approachingDistanceM = distM) }
             if (notifiedCheckpointIds.add(cp.id)) {
                 notificationHelper.sendCheckpointAlertNotification(cp, distM)
-                val alertSpeech = "ระวังข้างหน้าอีก $distM เมตร มี${cp.title} บน${cp.roadName} ${cp.detourHint?.let { "แนะนำ $it" } ?: ""}"
+                val alertSpeech = OfflineNavigationEngine.buildCheckpointWarningSpeech(
+                    alert = cp,
+                    distanceMeters = distM,
+                    isOffline = isEffectiveOffline.value
+                )
                 _navState.update { it.copy(lastVoiceBanner = alertSpeech) }
                 if (preferences.value.voiceGuidanceEnabled) {
                     voiceEngine.speakThai(alertSpeech)
@@ -635,10 +794,17 @@ class CheckDanViewModel(
         _visionAnalyzeState.value = VisionAnalyzeUiState.Idle
     }
 
-    // Gemini Interactive Voice Co-Pilot (Hands-Free Thai Live Guidance)
+    // Gemini Interactive Voice Co-Pilot (Hands-Free Thai Live Guidance + Seamless Offline Fallback)
     fun startVoiceConversation() {
-        _voiceCoPilotState.update { it.copy(errorMessage = null, transcript = "กำลังฟังเสียงภาษาไทย...") }
+        val offlineNow = isEffectiveOffline.value
+        _voiceCoPilotState.update {
+            it.copy(
+                errorMessage = null,
+                transcript = if (offlineNow) "กำลังฟังเสียงภาษาไทย (โหมดออฟไลน์)..." else "กำลังฟังเสียงภาษาไทย..."
+            )
+        }
         voiceEngine.startListeningThai(
+            preferOffline = offlineNow,
             onPartialResult = { partial ->
                 _voiceCoPilotState.update { it.copy(transcript = partial) }
             },
@@ -662,8 +828,14 @@ class CheckDanViewModel(
         if (clean.isBlank()) return
 
         if (isEffectiveOffline.value) {
-            val activeCount = activeCheckpoints.value.size
-            val offlineReply = "ขณะนี้อยู่ในโหมดออฟไลน์ครับ มีข้อมูลด่านตรวจในแคช $activeCount จุด เส้นทาง${_navState.value.activeRoute.labelTh}พร้อมนำทางออฟไลน์ต่อเนื่องครับ"
+            val offlineReply = OfflineNavigationEngine.answerOfflineThaiQuery(
+                query = clean,
+                activeRoute = _navState.value.activeRoute,
+                currentStepIndex = _navState.value.currentStepIndex,
+                cachedCheckpoints = activeCheckpoints.value,
+                cachedCorridors = activeRoadCorridors.value,
+                failoverStatus = offlineFailoverStatus.value
+            )
             _voiceCoPilotState.value = VoiceCoPilotState(
                 transcript = clean,
                 aiReply = offlineReply,
@@ -691,13 +863,23 @@ class CheckDanViewModel(
                     )
                     voiceEngine.speakThai(reply)
                 },
-                onFailure = { err ->
-                    _voiceCoPilotState.update {
-                        it.copy(
-                            isThinking = false,
-                            errorMessage = err.localizedMessage ?: "เชื่อมต่อ Gemini Voice ไม่สำเร็จ"
-                        )
-                    }
+                onFailure = {
+                    // Seamless automatic failover to local offline Thai guidance if Gemini times out or signal drops
+                    val fallbackReply = OfflineNavigationEngine.answerOfflineThaiQuery(
+                        query = clean,
+                        activeRoute = _navState.value.activeRoute,
+                        currentStepIndex = _navState.value.currentStepIndex,
+                        cachedCheckpoints = activeCheckpoints.value,
+                        cachedCorridors = activeRoadCorridors.value,
+                        failoverStatus = offlineFailoverStatus.value
+                    )
+                    _voiceCoPilotState.value = VoiceCoPilotState(
+                        transcript = clean,
+                        aiReply = fallbackReply,
+                        isThinking = false,
+                        errorMessage = "สัญญาณไม่เสถียร สลับตอบด้วยข้อมูลแคชออฟไลน์อัตโนมัติ"
+                    )
+                    voiceEngine.speakThai(fallbackReply)
                 }
             )
         }
@@ -831,19 +1013,61 @@ class CheckDanViewModel(
         }
     }
 
-    // Offline Map Region Management & Preferences
-    fun toggleOfflineRegionDownload(region: OfflineMapRegionEntity) {
+    // Offline Map Region Pack Management (Staged Room Persistence, Update, Delete)
+    fun downloadOfflineRegionPack(region: OfflineMapRegionEntity) {
+        if (regionDownloadJobs[region.regionId]?.isActive == true) return
+        val job = viewModelScope.launch {
+            try {
+                val res = offlineMapRepository.downloadRegionPack(region.regionId) { progress ->
+                    _regionDownloadProgress.update { it + (region.regionId to progress) }
+                }
+                res.fold(
+                    onSuccess = { updated ->
+                        _snackbarMessage.value =
+                            "ติดตั้งแพ็กออฟไลน์ '${updated.nameTh}' (${updated.sizeMb} MB • ${updated.cachedCorridorsCount} ถนนหลัก) เรียบร้อยแล้ว"
+                    },
+                    onFailure = { err ->
+                        _snackbarMessage.value = err.localizedMessage ?: "ดาวน์โหลดแพ็กแผนที่ไม่สำเร็จ"
+                    }
+                )
+            } finally {
+                _regionDownloadProgress.update { it - region.regionId }
+                regionDownloadJobs.remove(region.regionId)
+            }
+        }
+        regionDownloadJobs[region.regionId] = job
+    }
+
+    fun cancelRegionDownload(regionId: String) {
+        regionDownloadJobs.remove(regionId)?.cancel()
+        _regionDownloadProgress.update { it - regionId }
+    }
+
+    fun deleteOfflineRegionPack(region: OfflineMapRegionEntity) {
+        cancelRegionDownload(region.regionId)
         viewModelScope.launch {
-            val nextDownloaded = !region.downloaded
-            offlineDao.updateRegionDownloadStatus(
-                regionId = region.regionId,
-                downloaded = nextDownloaded,
-                syncedAt = if (nextDownloaded) System.currentTimeMillis() else 0L
-            )
-            _snackbarMessage.value = if (nextDownloaded) {
-                "ดาวน์โหลดแผนที่ออฟไลน์ '${region.nameTh}' (${region.sizeMb} MB) เรียบร้อยแล้ว"
-            } else {
-                "ลบข้อมูลแผนที่ออฟไลน์ '${region.nameTh}' แล้ว"
+            offlineMapRepository.deleteRegionPack(region.regionId)
+            _snackbarMessage.value = "ลบแพ็กแผนที่ออฟไลน์ '${region.nameTh}' คืนพื้นที่ ${region.sizeMb} MB แล้ว"
+        }
+    }
+
+    fun refreshAllOfflineCaches() {
+        if (isEffectiveOffline.value) {
+            _snackbarMessage.value = "กรุณาเชื่อมต่ออินเทอร์เน็ตเพื่ออัปเดตแคชจราจรและด่านตรวจล่าสุด"
+            return
+        }
+        if (_isRefreshingCaches.value) return
+        viewModelScope.launch {
+            _isRefreshingCaches.value = true
+            try {
+                val count = offlineMapRepository.refreshDownloadedPacksCache(activeCheckpoints.value)
+                _snackbarMessage.value = if (count > 0) {
+                    "อัปเดตแคชจราจรและจุดตั้งด่านครบทั้ง $count ภูมิภาคที่ดาวน์โหลดแล้ว"
+                } else {
+                    "ยังไม่มีภูมิภาคที่ดาวน์โหลดไว้ กรุณาเลือกโหลดอย่างน้อย 1 ภูมิภาค"
+                }
+            } finally {
+                _isRefreshingCaches.value = false
             }
         }
     }
@@ -928,6 +1152,9 @@ class CheckDanViewModel(
         super.onCleared()
         navigationLoopJob?.cancel()
         locationJob?.cancel()
+        bannerClearJob?.cancel()
+        regionDownloadJobs.values.forEach { it.cancel() }
+        regionDownloadJobs.clear()
         voiceEngine.release()
     }
 
@@ -944,7 +1171,7 @@ class CheckDanViewModel(
                 CheckDanViewModel(
                     currentUserId = currentUserId,
                     firestoreRepository = CheckDanFirestoreRepository(firestore, offlineDao),
-                    offlineDao = offlineDao,
+                    offlineMapRepository = OfflineMapRepository(offlineDao),
                     preferencesManager = PreferencesManager(app),
                     geminiService = GeminiNavigationService(),
                     voiceEngine = ThaiVoiceEngine(app),

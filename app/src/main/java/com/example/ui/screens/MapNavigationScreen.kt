@@ -78,11 +78,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CloudDownload
 import com.example.data.model.AlertSeverity
 import com.example.data.model.CheckpointAlert
 import com.example.data.model.MapEngineMode
+import com.example.data.model.NavigationDataMode
 import com.example.data.model.RouteOption
 import com.example.data.model.ThailandMapData
+import com.example.service.OfflineNavigationEngine
 import com.example.ui.components.GoogleMapsLayer
 import com.example.ui.components.TacticalVectorMap
 import com.example.viewmodel.CheckDanViewModel
@@ -92,14 +96,23 @@ fun MapNavigationScreen(
     viewModel: CheckDanViewModel,
     onOpenQuickReport: () -> Unit,
     onOpenVoiceCoPilot: () -> Unit,
+    onOpenOfflinePacks: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
     val isOffline by viewModel.isEffectiveOffline.collectAsStateWithLifecycle()
+    val failoverStatus by viewModel.offlineFailoverStatus.collectAsStateWithLifecycle()
+    val roadCorridors by viewModel.activeRoadCorridors.collectAsStateWithLifecycle()
+    val offlineRegions by viewModel.offlineRegions.collectAsStateWithLifecycle()
     val navState by viewModel.navState.collectAsStateWithLifecycle()
     val checkpoints by viewModel.activeCheckpoints.collectAsStateWithLifecycle()
     val selectedCheckpoint by viewModel.selectedCheckpoint.collectAsStateWithLifecycle()
+
+    val downloadedRegionIds = remember(offlineRegions) {
+        offlineRegions.filter { it.downloaded }.map { it.regionId }.toSet()
+    }
+    val allPresets = remember { ThailandMapData.allRoutePresets() }
 
     var hasLocationPermission by remember {
         mutableStateOf(
@@ -151,6 +164,8 @@ fun MapNavigationScreen(
                 preset = navState.selectedPreset,
                 useDetourRoute = navState.useDetourRoute,
                 vehiclePosition = navState.activeVehiclePosition,
+                roadCorridors = roadCorridors,
+                isUsingCachedTraffic = isOffline,
                 checkpoints = checkpoints,
                 selectedCheckpoint = selectedCheckpoint,
                 showTrafficLayer = prefs.showTrafficLayer,
@@ -172,6 +187,14 @@ fun MapNavigationScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val statusPillText = when (failoverStatus.dataMode) {
+                    NavigationDataMode.LIVE_STREAMING ->
+                        "จราจรสด • ${checkpoints.size} ด่าน"
+                    NavigationDataMode.LOCAL_CACHED_AUTO ->
+                        "ออฟไลน์อัตโนมัติ • แคช${OfflineNavigationEngine.formatRelativeCacheAgeTh(failoverStatus.lastTrafficSnapshotEpochMs)}"
+                    NavigationDataMode.LOCAL_CACHED_MANUAL ->
+                        "โหมดออฟไลน์ • แคช ${failoverStatus.cachedCorridorsCount} สายหลัก"
+                }
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = if (isOffline) {
@@ -181,6 +204,7 @@ fun MapNavigationScreen(
                     },
                     tonalElevation = 4.dp,
                     modifier = Modifier
+                        .weight(1f, fill = false)
                         .border(
                             1.dp,
                             if (isOffline) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant,
@@ -201,12 +225,15 @@ fun MapNavigationScreen(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = if (isOffline) "ออฟไลน์เสถียร • จุดอับสัญญาณ" else "ออนไลน์ • ${checkpoints.size} ด่านสด",
+                            text = statusPillText,
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
+                Spacer(Modifier.width(8.dp))
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilledTonalIconButton(
@@ -353,15 +380,16 @@ fun MapNavigationScreen(
                     }
                 }
             } else {
-                // Quick Thai Corridor Presets
+                // Quick Multi-Region Thai Corridor Presets with Offline Pack Readiness Badge
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    ThailandMapData.routePresets.forEach { preset ->
+                    allPresets.forEach { preset ->
                         val selected = preset.id == navState.selectedPreset.id
+                        val isPackReady = preset.regionId in downloadedRegionIds
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = if (selected) {
@@ -383,8 +411,8 @@ fun MapNavigationScreen(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.Directions,
-                                    contentDescription = null,
+                                    imageVector = if (isPackReady) Icons.Filled.CheckCircle else Icons.Filled.Directions,
+                                    contentDescription = if (isPackReady) "มีแพ็กแผนที่ออฟไลน์แล้ว" else null,
                                     tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(16.dp)
                                 )
@@ -394,6 +422,71 @@ fun MapNavigationScreen(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Automatic Live-to-Cached Failover Transition Banner
+            AnimatedVisibility(
+                visible = failoverStatus.transitionBannerTh != null || (isOffline && !failoverStatus.isActiveRegionDownloaded),
+                enter = slideInVertically() + fadeIn(),
+                exit = slideOutVertically() + fadeOut()
+            ) {
+                val bannerText = failoverStatus.transitionBannerTh
+                    ?: "ยังไม่ได้โหลดแพ็กออฟไลน์ '${failoverStatus.activeRegionNameTh}' กำลังใช้ข้อมูลแคชพื้นฐานและเสียงไทยในเครื่อง"
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.96f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                        .border(1.dp, MaterialTheme.colorScheme.secondary, RoundedCornerShape(14.dp))
+                        .testTag("offline_failover_banner")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isOffline) Icons.Filled.CloudOff else Icons.Filled.CloudDone,
+                            contentDescription = "การสลับโหมดข้อมูลนำทาง",
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = bannerText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!failoverStatus.isActiveRegionDownloaded) {
+                            Spacer(Modifier.width(6.dp))
+                            IconButton(
+                                onClick = onOpenOfflinePacks,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CloudDownload,
+                                    contentDescription = "ไปที่หน้าดาวน์โหลดแพ็กแผนที่ภูมิภาค",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        } else if (failoverStatus.transitionBannerTh != null) {
+                            IconButton(
+                                onClick = { viewModel.dismissTransitionBanner() },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "ปิดแถบสถานะการสลับโหมด",
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
